@@ -1,0 +1,6 @@
+{
+  "name": "Debt Freedom OS",
+  "description": "A premium native personal finance application for automated, stress-free debt repayment using optimized strategies, designed with a modern Bento Grid UI.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
