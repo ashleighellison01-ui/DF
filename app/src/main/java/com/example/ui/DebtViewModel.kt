@@ -11,6 +11,10 @@ import java.time.LocalDate
 
 class DebtViewModel(application: Application) : AndroidViewModel(application) {
 
+    init {
+        PayCycleService.initialize(application)
+    }
+
     private val database = DebtDatabase.getDatabase(application, viewModelScope)
     private val dao = database.debtDao
 
@@ -263,9 +267,70 @@ class DebtViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun settleDebt(debtId: String, amount: Double, notes: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val list = dao.getAllDebts()
+            val debt = list.find { it.id == debtId }
+            if (debt != null) {
+                // Set balance to exactly 0.0 to mark as settled/cleared
+                dao.updateDebt(debt.copy(balance = 0.0))
+                
+                // Record the extra payment for early settlement tracking
+                val extra = ExtraPaymentEntity(
+                    date = LocalDate.now().toString(),
+                    debtId = debtId,
+                    amount = amount,
+                    frequency = "One-off",
+                    numberOfMonths = 1,
+                    notes = if (notes.isBlank()) "Full Settlement" else "$notes (Full Settlement)"
+                )
+                dao.insertExtraPayment(extra)
+                
+                val eventText = "Negotiated early settlement and fully cleared ${debt.name} with a payment of £${String.format("%.2f", amount)}!"
+                dao.insertFinancialMemory(
+                    FinancialMemoryEntity(
+                        date = LocalDate.now().toString(),
+                        eventText = eventText,
+                        interestSaved = 0.0,
+                        monthsSaved = 0
+                    )
+                )
+            }
+        }
+    }
+
     fun deleteExtraPayment(id: Long) {
         viewModelScope.launch(Dispatchers.IO) {
-            dao.deleteExtraPayment(id)
+            val extraPayments = dao.getExtraPayments()
+            val extra = extraPayments.find { it.id == id }
+            if (extra != null) {
+                val notesLower = extra.notes.lowercase()
+                val isSettlement = notesLower == "full settlement" || 
+                                   notesLower.contains("full settlement") || 
+                                   notesLower.contains("(full settlement)") || 
+                                   notesLower.contains("[full settlement]") || 
+                                   notesLower.contains("settlement") || 
+                                   notesLower.contains("settle")
+                if (isSettlement) {
+                    val list = dao.getAllDebts()
+                    val debt = list.find { it.id == extra.debtId }
+                    if (debt != null) {
+                        val restoredBalance = debt.balance + extra.amount
+                        dao.updateDebt(debt.copy(balance = restoredBalance))
+                        
+                        val eventText = "Reversed early settlement for ${debt.name}. Balance restored to £${String.format("%.2f", restoredBalance)}."
+                        dao.insertFinancialMemory(
+                            FinancialMemoryEntity(
+                                date = LocalDate.now().toString(),
+                                eventText = eventText,
+                                interestSaved = 0.0,
+                                monthsSaved = 0
+                            )
+                        )
+                    }
+                }
+                dao.deleteExtraPayment(id)
+            }
         }
     }
 

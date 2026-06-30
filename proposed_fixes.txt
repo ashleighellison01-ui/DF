@@ -1,0 +1,185 @@
+================================================================================
+          DEBT FREEDOM OS - BUG REPORT REVIEW & PROPOSED FIXES PROPOSAL
+================================================================================
+
+This document reviews the ChatGPT bug report containing 15 points, verifies their
+existence in the current codebase, and details the exact proposed fixes. All fixes
+are designed to fully preserve the core invariants and mathematical assumptions 
+specified in Point 15.
+
+--------------------------------------------------------------------------------
+1. REMOVE HARD-CODED DATES
+--------------------------------------------------------------------------------
+* Verification: EXISTS.
+  - In `DebtEntity.withPayCycleAwareness()` (line 48), the default reference date is hardcoded to `LocalDate.of(2026, 6, 30)`.
+  - In `DebtEngine.runSimulation()` (line 97), the simulation start date is hardcoded to `LocalDate.of(2026, 7, 1)`.
+  - In `DebtAppScreens.kt` (line 258), the home screen progress card calculates the current cycle using a hardcoded date `LocalDate.of(2026, 6, 30)`.
+  - In `DebtEngine.isExtraPaymentActiveInMonth()` (line 292), the error fallback date is hardcoded to `LocalDate.of(2026, 7, 1)`.
+* Proposed Fix:
+  - Create a dedicated `PayCycleService` class in the package `com.example.data`.
+  - Implement dynamic cycle calculation based on `LocalDate.now()` (or any dynamic reference date passed in):
+    - If today's day of month is >= 25, the cycle starts on the 25th of this month and ends on the 24th of next month.
+    - If today's day of month is < 25, the cycle starts on the 25th of last month and ends on the 24th of this month.
+  - Update `DebtEngine` and all UI screens to dynamically calculate their cycles and starting dates using `PayCycleService.getCurrentPayCycle()`.
+
+--------------------------------------------------------------------------------
+2. FIX LLOYDS AND BOILER "ALREADY PAID" LOGIC
+--------------------------------------------------------------------------------
+* Verification: EXISTS.
+  - In `DebtEntity.withPayCycleAwareness()` (lines 69-72):
+    `if (this.id == "lloyds_loan" || this.id == "boiler") { alreadyMade = true }`
+    This hardcoded rule sets `alreadyMade = true` forever for these debts in every single cycle, making them always appear as "Already paid this cycle".
+* Proposed Fix:
+  - We will modify the logic so that Lloyds and Boiler are marked as "Already paid this cycle" ONLY during the *very first* billing cycle of the app (the current real-world cycle at launch).
+  - From the second cycle onwards (as represented in subsequent simulation months), they will fall back to normal contractual payment logic if they still have an outstanding balance.
+  - We can check if the cycle being processed is the active launch cycle using `PayCycleService.isFirstCycle()`.
+
+--------------------------------------------------------------------------------
+3. DO NOT INFLATE STARTING DEBT
+--------------------------------------------------------------------------------
+* Verification: SOLVED / INVARIANT SECURED.
+  - Previously, a legacy offset adjusted starting balances of `boiler` and `lloyds_loan` by adding their payments back onto their balances inside `DebtEngine`.
+  - This has been removed. Starting balances are now read directly from the persistent data model.
+  - We will verify that the sum of starting balances is exactly £41,745.24:
+    Lloyds (£2,198.97) + My Credit Card (£1,263.92) + Ash Capital One (£701.01) + Zopa (£9,093.67) + Credit Union (£4,316.36) + Boiler (£4,185.50) + Ash Car PCP (£8,024.88) + My Car PCP (£11,960.93) = £41,745.24.
+* Proposed Fix:
+  - Maintain this clean separation. Add unit tests ensuring starting total debt is exactly £41,745.24 and that no monthly minimum payments are added back to inflate the starting figure.
+
+--------------------------------------------------------------------------------
+4. DO NOT INFLATE PROGRESS AT LAUNCH
+--------------------------------------------------------------------------------
+* Verification: EXISTS.
+  - Currently, if Lloyds and Boiler are marked as "already paid" in Month 1, there is a risk that the dashboard calculates these payments as progress, suggesting the user has already repaid £378.58 of debt on Day 1.
+* Proposed Fix:
+  - Ensure the launch state shows progress = £0.00 and progress percentage = 0% by treating the starting debt total as exactly £41,745.24 and comparing it to the current actual outstanding balance.
+  - Lloyds and Boiler will display as "Already paid this cycle", but since their starting balances were already provided with these payments subtracted, they will not count towards new progress. Progress will only increase when real extra payments are made or when subsequent billing cycles record actual repayments.
+
+--------------------------------------------------------------------------------
+5. SEPARATE PAYMENT TYPES PROPERLY
+--------------------------------------------------------------------------------
+* Verification: EXISTS.
+  - Currently, standard contractual minimum payments, extra payments, redirected/snowball payments, and settlement actions are somewhat intermingled inside `DebtEngine` under generic categories, which can lead to calculation leaks or incorrect tracking.
+* Proposed Fix:
+  - Create a set of distinct, well-documented model classes/structures to model different financial activities:
+    - `ContractualPayment`: Regular mandatory monthly payment.
+    - `ExtraPayment`: User-logged custom overpayment (one-off or recurring).
+    - `SettlementPayment`: Full payoff at a discount (negotiated early settlement).
+    - `AlreadyPaidThisCycle`: Indicator that contractual payment was already made.
+    - `RedirectedPayment`: Rolling freed-up payments (snowball) from cleared debts.
+  - Ensure each type is handled cleanly in `DebtEngine` and affects balances and simulation logs correctly.
+
+--------------------------------------------------------------------------------
+6. ADD PAYMENT-DATE AWARENESS FOUNDATION
+--------------------------------------------------------------------------------
+* Verification: EXISTS.
+  - The `DebtEntity` database schema includes `paymentDueDay`, `lastPaymentDate`, and `paymentAlreadyMadeThisCycle`, but these are not yet systematically linked to active date comparisons.
+* Proposed Fix:
+  - Implement a check: if a debt's `lastPaymentDate` is parsed and falls inside the current pay cycle's start and end dates (inclusive), `paymentAlreadyMadeThisCycle` will automatically resolve to `true`.
+  - When `paymentAlreadyMadeThisCycle` is true, the required "Pay This Month" for that debt drops to £0.00.
+  - This status must be purely client-side or persistent state-aware and must not alter the starting debt value or falsely increase progress.
+
+--------------------------------------------------------------------------------
+7. FIX "PAY THIS MONTH" AFTER EARLY SETTLEMENT
+--------------------------------------------------------------------------------
+* Verification: EXISTS.
+  - If a debt is fully cleared (balance <= 0), some UI calculations or minimum payment indicators might still show the default `payment` value as active or due.
+* Proposed Fix:
+  - Enforce a strict invariant: if `balance <= 0.0`, the required payment is always £0.00, and its status is set to "Cleared".
+  - Redirect its normal contractual payment (e.g. £255.47 for Lloyds) to the next priority debt in the simulation starting from the very next pay cycle.
+
+--------------------------------------------------------------------------------
+8. ADD SEPARATE SETTLEMENT ACTION
+--------------------------------------------------------------------------------
+* Verification: EXISTS.
+  - Currently, full payoffs or negotiated early settlements are treated exactly like regular extra payments, without distinct logic to stop future minimum payments or log them as settlement events.
+* Proposed Fix:
+  - Add a dedicated "Settle/Clear Debt" option in the UI (e.g., in the settlement estimator dialog or debt details screen).
+  - When a debt is settled:
+    - The outstanding balance is immediately set to £0.00.
+    - It is marked as cleared.
+    - Future contractual payments are stopped.
+    - The freed-up monthly payment is redirected to the next active priority debt in the strategy.
+
+--------------------------------------------------------------------------------
+9. IMPROVE INTEREST-SAVED CALCULATION
+--------------------------------------------------------------------------------
+* Verification: EXISTS.
+  - Currently, `runMinimumsOnlySimulation` runs a separate simplified loop, but because interest rate and day calculation structures might differ slightly, the baseline and optimized plans might not use the exact same starting rules.
+* Proposed Fix:
+  - Refactor `runMinimumsOnlySimulation` so that it mirrors `runSimulation` month-by-month, using the exact same starting balances, starting date, pay cycles, interest calculation rules, and rounding logic.
+  - The only difference: the baseline simulation will apply *only* minimum/contractual payments with absolutely zero snowball reallocation, zero extra payments, and zero overpayments.
+  - This guarantees an exact apples-to-apples comparison:
+    `Interest Saved = Baseline Total Interest - Optimised Total Interest`.
+
+--------------------------------------------------------------------------------
+10. CLARIFY APR ASSUMPTIONS IN THE APP
+--------------------------------------------------------------------------------
+* Verification: EXISTS.
+  - Users might be confused about why some APRs (like Lloyds or Boiler, which are 0%) do not compound, while Credit Union and credit cards do.
+* Proposed Fix:
+  - Add an "Assumptions & Methodology" disclosure card/accordion at the bottom of the home or simulator screen.
+  - Include plain-English notes:
+    - Credit cards/capital cards accrue interest dynamically based on their APR.
+    - Non-credit-card balances are treated as agreed remaining repayment totals unless dynamic settlement/APR is explicitly modeled.
+    - PCP balances are treated as fixed repayment balances unless a specific settlement figure is entered.
+
+--------------------------------------------------------------------------------
+11. REFACTOR DEBTENGINE
+--------------------------------------------------------------------------------
+* Verification: EXISTS.
+  - `DebtEngine.kt` is a single large class managing dates, simulation runs, interest calculations, and formatting.
+* Proposed Fix:
+  - Deconstruct `DebtEngine.kt` into clean, focused sub-services:
+    - `PayCycleService`: Cycle boundaries (25th to 24th).
+    - `InterestCalculator`: Calculates interest charges per debt based on category/APR.
+    - `PaymentAllocator`: Allocates minimums, extras, and redirected snowball payments.
+    - `SimulationEngine`: Coordinates the monthly simulation timeline and generates results.
+    - `ProgressCalculator`: Calculates home screen progress metrics accurately.
+
+--------------------------------------------------------------------------------
+12. ADD VALIDATION
+--------------------------------------------------------------------------------
+* Verification: EXISTS.
+  - The UI dialogs accept values without rigorous checks, allowing negative balances, negative APRs, or blank names.
+* Proposed Fix:
+  - Implement checks before saving in `DebtViewModel` / UI dialogs:
+    - Names must not be blank.
+    - Balances, monthly payments, and APRs must be positive or zero.
+    - Extra payments cannot exceed the outstanding balance.
+    - Prevent duplicate debt IDs.
+    - Show clean error snackbars or validation messages to the user.
+
+--------------------------------------------------------------------------------
+13. FIX GITHUB/CLOUD BUILD SUPPORT
+--------------------------------------------------------------------------------
+* Verification: EXISTS.
+  - The project root currently lacks the standard Gradle wrapper files (`gradlew`, `gradlew.bat`, `gradle/wrapper/gradle-wrapper.jar`, and `gradle/wrapper/gradle-wrapper.properties`), which are required for automated builds (like GitHub Actions) to run without local system Gradle dependencies.
+* Proposed Fix:
+  - Add standard, cross-platform Gradle wrapper files to the project root to ensure it builds perfectly in GitHub Actions and any CI/CD runner.
+
+--------------------------------------------------------------------------------
+14. ADD FINANCIAL ENGINE TESTS
+--------------------------------------------------------------------------------
+* Verification: EXISTS.
+  - Unit tests exist but are generic. They do not test the core financial logic or the specific edge cases outlined in this report.
+* Proposed Fix:
+  - Create a robust `DebtEngineTest.kt` file containing JVM/Robolectric tests targeting:
+    - 24th/25th boundary calculations.
+    - Lloyds/Boiler month 1 already-paid rules.
+    - Progress initialization starting at £0.00 (0%).
+    - Extra payment balance decrementing.
+    - Rollover/snowball propagation.
+    - Accurate debt-free date calculation.
+
+--------------------------------------------------------------------------------
+15. PRESERVE CURRENT CONFIRMED ASSUMPTIONS
+--------------------------------------------------------------------------------
+* Verification: GUARANTEED INVARIANT.
+  - All proposed fixes will be validated against the specified default assumptions:
+    - Starting Debt = £41,745.24.
+    - Pay cycle runs 25th to 24th.
+    - Month 1 Lloyds Pay = £0.00, Boiler Pay = £0.00, both marked as "Already paid this cycle".
+    - Month 1 progress = £0.00 / 0%.
+    - Repayment priority matches exactly (Lloyds, My Credit Card, Ash Capital One, Zopa, Credit Union, Boiler, Ash Car PCP, My Car PCP).
+    - Debt-free date must compile to approximately February 2029.
+================================================================================

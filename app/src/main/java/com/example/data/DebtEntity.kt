@@ -31,44 +31,33 @@ data class PayCycle(
 }
 
 fun calculateCurrentPayCycle(referenceDate: LocalDate = LocalDate.now()): PayCycle {
-    val day = referenceDate.dayOfMonth
-    return if (day >= 25) {
-        PayCycle(
-            startDate = LocalDate.of(referenceDate.year, referenceDate.monthValue, 25),
-            endDate = LocalDate.of(referenceDate.year, referenceDate.monthValue, 24).plusMonths(1)
-        )
-    } else {
-        PayCycle(
-            startDate = LocalDate.of(referenceDate.year, referenceDate.monthValue, 25).minusMonths(1),
-            endDate = LocalDate.of(referenceDate.year, referenceDate.monthValue, 24)
-        )
-    }
+    return PayCycleService.calculateCurrentPayCycle(referenceDate)
 }
 
-fun DebtEntity.withPayCycleAwareness(referenceDate: LocalDate = LocalDate.of(2026, 6, 30)): DebtEntity {
-    val cycle = calculateCurrentPayCycle(referenceDate)
+fun DebtEntity.withPayCycleAwareness(referenceDate: LocalDate = LocalDate.now()): DebtEntity {
+    val cycle = PayCycleService.calculateCurrentPayCycle(referenceDate)
     val cycleStartStr = cycle.startDate.toString()
     val cycleEndStr = cycle.endDate.toString()
 
-    var alreadyMade = this.paymentAlreadyMadeThisCycle
-    if (!alreadyMade) {
-        val lastPay = this.lastPaymentDate?.let {
-            try {
-                LocalDate.parse(it)
-            } catch (e: Exception) {
-                null
-            }
-        }
-        if (lastPay != null) {
-            if (!lastPay.isBefore(cycle.startDate) && !lastPay.isAfter(cycle.endDate)) {
-                alreadyMade = true
-            }
-        }
+    var alreadyMade = false
+
+    // If we are in the launch cycle, preserve the original pre-paid state (which is true for Lloyds and Boiler)
+    if (PayCycleService.isFirstCycle(referenceDate)) {
+        alreadyMade = this.paymentAlreadyMadeThisCycle
     }
 
-    // Special rule for month 1 only: Lloyds and Boiler are already paid
-    if (this.id == "lloyds_loan" || this.id == "boiler") {
-        alreadyMade = true
+    // Always check lastPaymentDate to see if a payment was recorded in the active cycle
+    val lastPay = this.lastPaymentDate?.let {
+        try {
+            LocalDate.parse(it)
+        } catch (e: Exception) {
+            null
+        }
+    }
+    if (lastPay != null) {
+        if (!lastPay.isBefore(cycle.startDate) && !lastPay.isAfter(cycle.endDate)) {
+            alreadyMade = true
+        }
     }
 
     return this.copy(

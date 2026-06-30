@@ -1,5 +1,8 @@
 package com.example.data
 
+import com.example.data.engine.InterestCalculator
+import com.example.data.engine.PaymentAllocator
+import com.example.data.engine.ProgressCalculator
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -36,17 +39,6 @@ object DebtEngine {
 
     private val dateFormatter = DateTimeFormatter.ofPattern("MMM yyyy", Locale.US)
 
-    private fun shouldAccrueInterest(debtId: String, debtName: String): Boolean {
-        val idLower = debtId.lowercase()
-        val nameLower = debtName.lowercase()
-        return idLower.contains("credit") || 
-               idLower.contains("card") || 
-               idLower.contains("capital") || 
-               nameLower.contains("credit") || 
-               nameLower.contains("card") || 
-               nameLower.contains("capital")
-    }
-
     fun runSimulation(
         debts: List<DebtEntity>,
         extraPayments: List<ExtraPaymentEntity>,
@@ -71,7 +63,6 @@ object DebtEngine {
             }
             // Apply refinance what-if (consolidation)
             if (whatIfRefinanceEnabled) {
-                // If refinance is enabled, we consolidate high-interest debts (APR > 15%) to a single lower APR
                 if (apr > 15.0) {
                     apr = whatIfRefinanceApr
                 }
@@ -86,16 +77,17 @@ object DebtEngine {
             return SimulationResult(emptyList(), 0.0, 0.0, "Already Debt Free!", 0, true, null, 0.0)
         }
 
-        // We run two simulations to compute "Interest Saved":
         // 1. Base simulation (only minimum payments, NO snowball/redirection)
         val baseInterestPaid = runMinimumsOnlySimulation(activeDebts, whatIfRefinanceEnabled, whatIfRefinanceApr)
 
         // 2. Active simulation (contractual minimums + snowball redirection + extra payments + what-if overpayments)
         val monthsList = mutableListOf<SimulationMonth>()
         
-        // Simulation starts at July 2026
-        var currentDate = LocalDate.of(2026, 7, 1)
-        var currentBalances = activeDebts.associate { it.id to it.balance }.toMutableMap()
+        // Dynamic simulation starting date (representing Month 1)
+        val activeCycle = PayCycleService.calculateCurrentPayCycle(LocalDate.now())
+        var currentDate = activeCycle.endDate.withDayOfMonth(1)
+        
+        val currentBalances = activeDebts.associate { it.id to it.balance }.toMutableMap()
         
         var totalInterestChargedAccumulator = 0.0
         var totalPaidAccumulator = 0.0
@@ -115,11 +107,6 @@ object DebtEngine {
 
             val monthEvents = mutableListOf<String>()
             
-            // Add an informative event in Month 1 about the already-paid boiler/lloyds bills
-            if (monthsCounter == 0) {
-                monthEvents.add("ℹ️ Boiler and Lloyds Loan payments are recorded for this cycle ($cycleLabelStr) and included in progress.")
-            }
-
             // Map of balances before we do anything this month
             val balancesBefore = currentBalances.toMap()
             
@@ -128,17 +115,8 @@ object DebtEngine {
             for (debt in activeDebts) {
                 val bal = currentBalances[debt.id] ?: 0.0
                 if (bal > 0.0) {
-                    val isCreditCard = shouldAccrueInterest(debt.id, debt.name)
-                    val isRefinanced = whatIfRefinanceEnabled && debt.apr == whatIfRefinanceApr
-                    
-                    val monthlyInterestRate = if (isCreditCard || isRefinanced) {
-                        (debt.apr / 100.0) / 12.0
-                    } else {
-                        0.0
-                    }
-                    val interest = bal * monthlyInterestRate
+                    val interest = InterestCalculator.calculateMonthlyInterest(debt, bal, whatIfRefinanceEnabled, whatIfRefinanceApr)
                     interestCharged[debt.id] = interest
-                    // Add interest to balance
                     currentBalances[debt.id] = bal + interest
                 } else {
                     interestCharged[debt.id] = 0.0
@@ -146,25 +124,18 @@ object DebtEngine {
             }
             
             // Apply contractual minimums
-            val contractualPayments = mutableMapOf<String, Double>()
-            var totalContractualPaymentsNeeded = 0.0
+            val isFirstCycleMonth = monthsCounter == 0
+            val contractualPayments = PaymentAllocator.allocateContractualPayments(
+                activeDebts = activeDebts,
+                currentBalances = currentBalances,
+                isFirstCycle = isFirstCycleMonth
+            ).toMutableMap()
             
-            for (debt in activeDebts) {
-                val bal = currentBalances[debt.id] ?: 0.0
-                if (bal > 0.0) {
-                    val alreadyPaidThisMonth = monthsCounter == 0 && (debt.id == "boiler" || debt.id == "lloyds_loan")
-                    val actualPayment = if (alreadyPaidThisMonth) 0.0 else debt.payment.coerceAtMost(bal)
-                    contractualPayments[debt.id] = actualPayment
-                    currentBalances[debt.id] = bal - actualPayment
-                    totalContractualPaymentsNeeded += actualPayment
-                } else {
-                    contractualPayments[debt.id] = 0.0
-                }
-            }
+            val totalContractualPaymentsNeeded = contractualPayments.values.sumOf { it }
             
             // Sum of original contractual payments
             val startingRepaymentPower = activeDebts.sumOf { debt ->
-                val alreadyPaidThisMonth = monthsCounter == 0 && (debt.id == "boiler" || debt.id == "lloyds_loan")
+                val alreadyPaidThisMonth = isFirstCycleMonth && debt.paymentAlreadyMadeThisCycle
                 if (alreadyPaidThisMonth) 0.0 else debt.payment
             }
             val totalRepaymentPower = startingRepaymentPower + whatIfMonthlyOverpayment
@@ -173,48 +144,27 @@ object DebtEngine {
             var redirectionPool = (totalRepaymentPower - totalContractualPaymentsNeeded).coerceAtLeast(0.0)
             
             // Also add any active extra payments matching this specific month
-            val matchingExtraPayments = extraPayments.filter { extra ->
-                isExtraPaymentActiveInMonth(extra, currentDate)
-            }
-            
-            for (extra in matchingExtraPayments) {
-                val extraAmt = extra.amount
-                val debtId = extra.debtId
-                val bal = currentBalances[debtId] ?: 0.0
-                if (bal > 0.0) {
-                    val appliedExtra = extraAmt.coerceAtMost(bal)
-                    contractualPayments[debtId] = (contractualPayments[debtId] ?: 0.0) + appliedExtra
-                    currentBalances[debtId] = bal - appliedExtra
-                    monthEvents.add("Extra payment of £${String.format("%.2f", appliedExtra)} made to ${getDebtNameById(activeDebts, debtId)} (${extra.notes.ifBlank { "User Entry" }})")
-                    
-                    // Leftover extra goes to generic overpayment
-                    val leftoverExtra = extraAmt - appliedExtra
-                    if (leftoverExtra > 0.0) {
-                        redirectionPool += leftoverExtra
-                    }
-                } else {
-                    redirectionPool += extraAmt
-                }
-            }
+            val leftoverExtra = PaymentAllocator.allocateExtraPayments(
+                extraPayments = extraPayments,
+                currentBalances = currentBalances,
+                currentDate = currentDate,
+                activeDebts = activeDebts,
+                contractualPayments = contractualPayments,
+                monthEvents = monthEvents
+            )
+            redirectionPool += leftoverExtra
             
             // Allocate redirection pool to highest priority active debt
-            val prioritySortedDebts = activeDebts.sortedBy { it.priority }
-            for (debt in prioritySortedDebts) {
-                if (redirectionPool <= 0.0) break
-                val bal = currentBalances[debt.id] ?: 0.0
-                if (bal > 0.0) {
-                    val appliedRedirection = redirectionPool.coerceAtMost(bal)
-                    contractualPayments[debt.id] = (contractualPayments[debt.id] ?: 0.0) + appliedRedirection
-                    currentBalances[debt.id] = bal - appliedRedirection
-                    redirectionPool -= appliedRedirection
-                    
-                    if (appliedRedirection > 0.0) {
-                        monthEvents.add("Optimized Snowball: Redirected £${String.format("%.2f", appliedRedirection)} extra to ${debt.name}")
-                    }
-                }
-            }
+            PaymentAllocator.allocateRedirectionPool(
+                redirectionPool = redirectionPool,
+                activeDebts = activeDebts,
+                currentBalances = currentBalances,
+                contractualPayments = contractualPayments,
+                monthEvents = monthEvents
+            )
             
             // Track newly cleared debts
+            val prioritySortedDebts = activeDebts.sortedBy { it.priority }
             for (debt in prioritySortedDebts) {
                 val bal = currentBalances[debt.id] ?: 0.0
                 if (bal <= 0.0 && !paidOffDebtsHistory.contains(debt.id) && balancesBefore[debt.id]!! > 0.0) {
@@ -281,35 +231,12 @@ object DebtEngine {
         )
     }
 
-    private fun getDebtNameById(debts: List<DebtEntity>, id: String): String {
-        return debts.find { it.id == id }?.name ?: id
-    }
-
-    private fun isExtraPaymentActiveInMonth(extra: ExtraPaymentEntity, currentDate: LocalDate): Boolean {
-        val extraDate = try {
-            LocalDate.parse(extra.date, DateTimeFormatter.ISO_LOCAL_DATE)
-        } catch (e: Exception) {
-            LocalDate.of(2026, 7, 1)
-        }
-        
-        val cycleStart = currentDate.withDayOfMonth(25).minusMonths(1)
-        val cycleEnd = currentDate.withDayOfMonth(24)
-        
-        if (extra.frequency == "One-off") {
-            return !extraDate.isBefore(cycleStart) && !extraDate.isAfter(cycleEnd)
-        } else {
-            // Recurring overpayment
-            val endRangeDate = extraDate.plusMonths(extra.numberOfMonths.toLong() - 1)
-            return !extraDate.isAfter(cycleEnd) && !endRangeDate.isBefore(cycleStart)
-        }
-    }
-
     // Base simulation: each debt is paid off individually with its own contractual payment.
     // There is NO snowball or redirection.
     private fun runMinimumsOnlySimulation(
         debts: List<DebtEntity>,
-        whatIfRefinanceEnabled: Boolean = false,
-        whatIfRefinanceApr: Double = 9.9
+        refinanceEnabled: Boolean = false,
+        refinanceApr: Double = 9.9
     ): Double {
         var totalInterestPaid = 0.0
         val maxMonths = 360 // 30 years safety cap
@@ -319,21 +246,16 @@ object DebtEngine {
             var monthsCount = 0
             while (balance > 0.0 && monthsCount < maxMonths) {
                 // Calculate interest
-                val isCreditCard = shouldAccrueInterest(debt.id, debt.name)
-                val isRefinanced = whatIfRefinanceEnabled && debt.apr == whatIfRefinanceApr
-                val monthlyInterest = if (isCreditCard || isRefinanced) {
-                    balance * (debt.apr / 100.0) / 12.0
-                } else {
-                    0.0
-                }
-                totalInterestPaid += monthlyInterest
-                balance += monthlyInterest
+                val interest = InterestCalculator.calculateMonthlyInterest(debt, balance, refinanceEnabled, refinanceApr)
+                totalInterestPaid += interest
+                balance += interest
                 
-                // Subtract payment
-                val payment = debt.payment.coerceAtMost(balance)
+                // If first month and prepaid exception applies, contractual is 0.0
+                val alreadyPaidThisMonth = monthsCount == 0 && debt.paymentAlreadyMadeThisCycle
+                val payment = if (alreadyPaidThisMonth) 0.0 else debt.payment.coerceAtMost(balance)
                 balance -= payment
                 monthsCount++
-                if (payment <= 0.0) break
+                if (payment <= 0.0 && !alreadyPaidThisMonth) break
             }
         }
         return totalInterestPaid

@@ -262,7 +262,14 @@ fun HomeScreen(
                 } catch (e: Exception) {
                     null
                 }
-                extraDate != null && !extraDate.isBefore(currentCycle.startDate) && !extraDate.isAfter(currentCycle.endDate)
+                val notesLower = extra.notes.lowercase()
+                val isSettlement = notesLower == "full settlement" || 
+                                   notesLower.contains("full settlement") || 
+                                   notesLower.contains("(full settlement)") || 
+                                   notesLower.contains("[full settlement]") || 
+                                   notesLower.contains("settlement") || 
+                                   notesLower.contains("settle")
+                extraDate != null && !isSettlement && !extraDate.isBefore(currentCycle.startDate) && !extraDate.isAfter(currentCycle.endDate)
             }
             val totalExtraAmount = currentCycleExtras.sumOf { it.amount }
             val totalRemaining = (debts.sumOf { it.balance } - totalExtraAmount).coerceAtLeast(0.0)
@@ -610,7 +617,7 @@ fun HomeScreen(
                                                 color = if (isPaidOff || isAlreadyPaid) Color.Gray else BentoNavyDark
                                             )
                                             Text(
-                                                text = if (isPaidOff) "Cleared" else if (isAlreadyPaid) "No payment needed" else if (debt.id == targetId) "🎯 Priority Target" else "Contractual Payment",
+                                                text = if (isPaidOff) "Cleared" else if (isAlreadyPaid) "Already paid this cycle" else if (debt.id == targetId) "🎯 Priority Target" else "Contractual Payment",
                                                 fontSize = 11.sp,
                                                 color = Color.Gray,
                                                 fontWeight = FontWeight.SemiBold
@@ -1197,6 +1204,10 @@ fun ExtraPaymentsAndWhatIfScreen(
             onConfirm = { debtId, amount, freq, months, note ->
                 viewModel.addExtraPayment(debtId, amount, freq, months, note)
                 showAddDialog = false
+            },
+            onSettle = { debtId, amount, note ->
+                viewModel.settleDebt(debtId, amount, note)
+                showAddDialog = false
             }
         )
     }
@@ -1206,7 +1217,8 @@ fun ExtraPaymentsAndWhatIfScreen(
 fun AddExtraPaymentDialog(
     debts: List<DebtEntity>,
     onDismiss: () -> Unit,
-    onConfirm: (String, Double, String, Int, String) -> Unit
+    onConfirm: (String, Double, String, Int, String) -> Unit,
+    onSettle: (String, Double, String) -> Unit
 ) {
     var amountText by remember { mutableStateOf("") }
     var selectedDebtId by remember { mutableStateOf(debts.firstOrNull()?.id ?: "") }
@@ -1215,6 +1227,12 @@ fun AddExtraPaymentDialog(
     var notesText by remember { mutableStateOf("") }
 
     var showDebtDropdown by remember { mutableStateOf(false) }
+
+    var settlementConfirmMode by remember { mutableStateOf(false) }
+    var excessWarningMode by remember { mutableStateOf(false) }
+
+    val selectedDebt = debts.find { it.id == selectedDebtId }
+    val remainingBalance = selectedDebt?.balance ?: 0.0
 
     Dialog(onDismissRequest = onDismiss) {
         Card(
@@ -1228,132 +1246,213 @@ fun AddExtraPaymentDialog(
                     .fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                Text(
-                    text = "Add Extra Overpayment",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Black,
-                    color = BentoNavyDark
-                )
-
-                // Debt selection
-                Column {
-                    Text("Target Debt", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = BentoNavyDark)
-                    val debtName = debts.find { it.id == selectedDebtId }?.name ?: "Select Debt"
-                    Button(
-                        onClick = { showDebtDropdown = true },
-                        colors = ButtonDefaults.buttonColors(containerColor = BentoBlueLight, contentColor = BentoNavyDark),
-                        modifier = Modifier.fillMaxWidth()
+                if (settlementConfirmMode) {
+                    Text(
+                        text = "Settle Debt Confirmation",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Black,
+                        color = BentoNavyDark
+                    )
+                    Text(
+                        text = "The overpayment of £${String.format("%.2f", amountText.toDoubleOrNull() ?: 0.0)} is EXACTLY equal to the remaining balance of ${selectedDebt?.name}.\n\nIs this a full settlement to clear and close this debt?",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = BentoNavyDark
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Text(debtName, fontWeight = FontWeight.Bold)
-                    }
-                }
-
-                if (showDebtDropdown) {
-                    Dialog(onDismissRequest = { showDebtDropdown = false }) {
-                        Card(
-                            colors = CardDefaults.cardColors(containerColor = Color.White),
-                            shape = RoundedCornerShape(24.dp)
+                        TextButton(
+                            onClick = {
+                                val amt = amountText.toDoubleOrNull() ?: 0.0
+                                val m = monthsText.toIntOrNull() ?: 1
+                                onConfirm(selectedDebtId, amt, frequency, m, notesText)
+                            },
+                            modifier = Modifier.weight(1f)
                         ) {
-                            Column(modifier = Modifier.padding(16.dp)) {
-                                debts.forEach { d ->
-                                    Text(
-                                        text = d.name,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable {
-                                                selectedDebtId = d.id
-                                                showDebtDropdown = false
-                                            }
-                                            .padding(vertical = 12.dp, horizontal = 8.dp),
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = BentoNavyDark
-                                    )
+                            Text("No, Extra Only", fontWeight = FontWeight.Bold)
+                        }
+                        Button(
+                            onClick = {
+                                val amt = amountText.toDoubleOrNull() ?: 0.0
+                                onSettle(selectedDebtId, amt, notesText)
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = BentoNavyDark),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Yes, Settle", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                } else if (excessWarningMode) {
+                    Text(
+                        text = "Warning: Amount Exceeds Balance",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Black,
+                        color = Color.Red
+                    )
+                    Text(
+                        text = "The overpayment of £${String.format("%.2f", amountText.toDoubleOrNull() ?: 0.0)} exceeds the remaining balance of ${selectedDebt?.name} (£${String.format("%.2f", remainingBalance)}).\n\nPlease choose an option:",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = BentoNavyDark
+                    )
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                // Option A: Treat as Settlement, pay remaining balance
+                                onSettle(selectedDebtId, remainingBalance, notesText)
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = BentoNavyDark),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Option A: Settle (Pay £${String.format("%.2f", remainingBalance)})", fontWeight = FontWeight.Bold)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                // Option B: Correct amount
+                                excessWarningMode = false
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Option B: Correct Entered Amount", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                } else {
+                    Text(
+                        text = "Add Extra Overpayment",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Black,
+                        color = BentoNavyDark
+                    )
+
+                    // Debt selection
+                    Column {
+                        Text("Target Debt", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = BentoNavyDark)
+                        val debtName = debts.find { it.id == selectedDebtId }?.name ?: "Select Debt"
+                        Button(
+                            onClick = { showDebtDropdown = true },
+                            colors = ButtonDefaults.buttonColors(containerColor = BentoBlueLight, contentColor = BentoNavyDark),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(debtName, fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    if (showDebtDropdown) {
+                        Dialog(onDismissRequest = { showDebtDropdown = false }) {
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = Color.White),
+                                shape = RoundedCornerShape(24.dp)
+                            ) {
+                                Column(modifier = Modifier.padding(16.dp)) {
+                                    debts.forEach { d ->
+                                        Text(
+                                            text = d.name,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable {
+                                                    selectedDebtId = d.id
+                                                    showDebtDropdown = false
+                                                }
+                                                .padding(vertical = 12.dp, horizontal = 8.dp),
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = BentoNavyDark
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
-                }
 
-                // Amount
-                OutlinedTextField(
-                    value = amountText,
-                    onValueChange = { amountText = it },
-                    label = { Text("Overpayment Amount (£)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("extra_amount_input")
-                )
-
-                // Frequency selection buttons
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Button(
-                        onClick = { frequency = "One-off" },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (frequency == "One-off") BentoNavyDark else BentoBlueLight,
-                            contentColor = if (frequency == "One-off") Color.White else BentoNavyDark
-                        ),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text("One-off", fontWeight = FontWeight.Bold)
-                    }
-                    Button(
-                        onClick = { frequency = "Recurring" },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (frequency == "Recurring") BentoNavyDark else BentoBlueLight,
-                            contentColor = if (frequency == "Recurring") Color.White else BentoNavyDark
-                        ),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text("Recurring", fontWeight = FontWeight.Bold)
-                    }
-                }
-
-                if (frequency == "Recurring") {
+                    // Amount
                     OutlinedTextField(
-                        value = monthsText,
-                        onValueChange = { monthsText = it },
-                        label = { Text("Number of Months") },
+                        value = amountText,
+                        onValueChange = { amountText = it },
+                        label = { Text("Overpayment Amount (£)") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("extra_amount_input")
+                    )
+
+                    // Frequency selection buttons
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = { frequency = "One-off" },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (frequency == "One-off") BentoNavyDark else BentoBlueLight,
+                                contentColor = if (frequency == "One-off") Color.White else BentoNavyDark
+                            ),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("One-off", fontWeight = FontWeight.Bold)
+                        }
+                        Button(
+                            onClick = { frequency = "Recurring" },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (frequency == "Recurring") BentoNavyDark else BentoBlueLight,
+                                contentColor = if (frequency == "Recurring") Color.White else BentoNavyDark
+                            ),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Recurring", fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    if (frequency == "Recurring") {
+                        OutlinedTextField(
+                            value = monthsText,
+                            onValueChange = { monthsText = it },
+                            label = { Text("Number of Months") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    // Notes
+                    OutlinedTextField(
+                        value = notesText,
+                        onValueChange = { notesText = it },
+                        label = { Text("Notes (e.g. Birthday gift, bonus)") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                }
 
-                // Notes
-                OutlinedTextField(
-                    value = notesText,
-                    onValueChange = { notesText = it },
-                    label = { Text("Notes (e.g. Birthday gift, bonus)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    TextButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.weight(1f)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Text("Cancel", fontWeight = FontWeight.Bold)
-                    }
-                    Button(
-                        onClick = {
-                            val amt = amountText.toDoubleOrNull() ?: 0.0
-                            val m = monthsText.toIntOrNull() ?: 1
-                            if (amt > 0.0 && selectedDebtId.isNotBlank()) {
-                                onConfirm(selectedDebtId, amt, frequency, m, notesText)
-                            }
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = BentoNavyDark),
-                        modifier = Modifier.weight(1f),
-                        enabled = amountText.toDoubleOrNull() != null
-                    ) {
-                        Text("Save", fontWeight = FontWeight.Bold)
+                        TextButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Cancel", fontWeight = FontWeight.Bold)
+                        }
+                        Button(
+                            onClick = {
+                                val amt = amountText.toDoubleOrNull() ?: 0.0
+                                val m = monthsText.toIntOrNull() ?: 1
+                                if (amt > 0.0 && selectedDebtId.isNotBlank()) {
+                                    if (Math.abs(amt - remainingBalance) < 0.01) {
+                                        settlementConfirmMode = true
+                                    } else if (amt > remainingBalance) {
+                                        excessWarningMode = true
+                                    } else {
+                                        onConfirm(selectedDebtId, amt, frequency, m, notesText)
+                                    }
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = BentoNavyDark),
+                            modifier = Modifier.weight(1f),
+                            enabled = amountText.toDoubleOrNull() != null
+                        ) {
+                            Text("Save", fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
             }

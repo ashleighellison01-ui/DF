@@ -2,7 +2,8 @@ package com.example
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
-import org.junit.Assert.assertEquals
+import kotlinx.coroutines.*
+import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -17,6 +18,75 @@ class ExampleRobolectricTest {
     val context = ApplicationProvider.getApplicationContext<Context>()
     val appName = context.getString(R.string.app_name)
     assertEquals("Debt Freedom OS", appName)
+  }
+
+  @Test
+  fun `test settle debt and reverse settlement`() = runBlocking {
+    val context = ApplicationProvider.getApplicationContext<android.app.Application>()
+    
+    // Create an in-memory database for isolated, thread-safe testing on JVM
+    val db = androidx.room.Room.inMemoryDatabaseBuilder(
+        context,
+        com.example.data.DebtDatabase::class.java
+    ).allowMainThreadQueries().build()
+    
+    // Inject as the singleton INSTANCE
+    com.example.data.DebtDatabase.setTestDatabase(db)
+    
+    val viewModel = com.example.ui.DebtViewModel(context)
+    val dao = db.debtDao
+    
+    // Seed starting debts directly and synchronously
+    dao.insertDebts(com.example.data.DebtDatabase.getStartingDebts())
+    
+    // Find Zopa Loan directly from dao
+    val debts = dao.getAllDebts()
+    val zopa = debts.find { it.id == "zopa_loan" }
+    assertNotNull("Zopa loan should exist in defaults", zopa)
+    val originalBalance = zopa!!.balance
+    
+    // Settle Zopa loan via viewModel
+    viewModel.settleDebt("zopa_loan", originalBalance, "Settle my zopa")
+    
+    // Loop with small delays to wait for the background update to complete
+    var zopaAfterSettle: com.example.data.DebtEntity? = null
+    for (i in 1..30) {
+        zopaAfterSettle = dao.getAllDebts().find { it.id == "zopa_loan" }
+        if (zopaAfterSettle != null && zopaAfterSettle.balance == 0.0) {
+            break
+        }
+        delay(100)
+    }
+    
+    assertNotNull(zopaAfterSettle)
+    assertEquals(0.0, zopaAfterSettle!!.balance, 0.01)
+    
+    // Verify extra payment recorded
+    val extras = dao.getExtraPayments()
+    val settlementPayment = extras.find { it.debtId == "zopa_loan" && (it.notes == "Full Settlement" || it.notes.contains("Full Settlement")) }
+    assertNotNull("Settlement extra payment should be recorded", settlementPayment)
+    
+    // Delete this extra payment to reverse settlement via viewModel
+    viewModel.deleteExtraPayment(settlementPayment!!.id)
+    
+    // Loop with small delays to wait for the background restore to complete
+    var zopaAfterDelete: com.example.data.DebtEntity? = null
+    for (i in 1..30) {
+        zopaAfterDelete = dao.getAllDebts().find { it.id == "zopa_loan" }
+        if (zopaAfterDelete != null && Math.abs(zopaAfterDelete.balance - originalBalance) < 0.01) {
+            break
+        }
+        delay(100)
+    }
+    
+    assertNotNull(zopaAfterDelete)
+    assertEquals(originalBalance, zopaAfterDelete!!.balance, 0.01)
+    
+    // Verify extra payment is deleted
+    val extrasAfterDelete = dao.getExtraPayments()
+    assertNull(extrasAfterDelete.find { it.id == settlementPayment.id })
+    
+    db.close()
   }
 
   @Test
