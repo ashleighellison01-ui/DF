@@ -443,6 +443,23 @@ class ExampleRobolectricTest {
 
 ---
 
+## 🔄 Recent Updates & Changelog
+
+### 1. Pay-Cycle-Aware Checklist & Database Schema Upgrade
+- **Database Schema (v2)**: Updated `DebtEntity` with pay-cycle properties (`paymentDueDay`, `lastPaymentDate`, `paymentAlreadyMadeThisCycle`, `currentPayCycleStart`, and `currentPayCycleEnd`) to allow real-time payment status tracking. Enabled fallback destructive migration on `DebtDatabase` to smoothly upgrade the app database.
+- **Pay-Cycle Calculation Logic**: Implemented standard calendar-aware calculations (`calculateCurrentPayCycle`) using `java.time.LocalDate`. The billing cycle runs dynamically from the **25th of the previous month to the 24th of the current month**.
+- **Dynamic Checklist**: Refactored the dashboard's "Pay This Month" checklist to use dynamic `withPayCycleAwareness()` status. This automatically marks Boiler and Lloyds Loan as paid/cleared for the first billing cycle without hardcoded rules, and supports any user-added debt.
+
+### 2. Simulation Stability & Balance Invariants
+- **Engine Simplification**: Removed legacy balance offsets in `DebtEngine.kt` which adjusted starting balances for `boiler` and `lloyds_loan` by adding their payments. Balances are now strictly read directly from the persistent data model, maintaining mathematical consistency between screen views and underlying simulation logs.
+
+### 3. Extra Payments Integration (BUG FIX)
+- **Problem**: Previously, adding an extra payment (e.g. £6,000 paid towards Zopa) would record the payment but fail to decrement the remaining total debt balance on the main dashboard card, making progress tracking feel stagnant or incorrect.
+- **Correction**: Updated `HomeScreen` to query the list of extra payments for the active pay cycle. The hero progress card now dynamically calculates cycle-aware extra payments and subtracts them directly from the total remaining debt card balance: `(sum of active balances - active extra payments)`.
+- **Aligning Dates**: Optimized `isExtraPaymentActiveInMonth` inside `DebtEngine.kt` to precisely align one-off and recurring extra payment boundaries with the dynamic billing cycle start (25th) and end (24th) dates, ensuring perfect alignment between home metrics and simulator predictions.
+
+---
+
 ## 🚀 How to Export This Project to ChatGPT
 
 To make further improvements using ChatGPT:

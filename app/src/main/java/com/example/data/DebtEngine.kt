@@ -80,9 +80,7 @@ object DebtEngine {
             debt.copy(balance = balance, apr = apr)
         }
 
-        val lloydsPayment = activeDebts.find { it.id == "lloyds_loan" }?.payment ?: 255.47
-        val boilerPayment = activeDebts.find { it.id == "boiler" }?.payment ?: 123.11
-        val startingTotalDebt = activeDebts.sumOf { it.balance } + lloydsPayment + boilerPayment
+        val startingTotalDebt = activeDebts.sumOf { it.balance }
 
         if (startingTotalDebt <= 0.0) {
             return SimulationResult(emptyList(), 0.0, 0.0, "Already Debt Free!", 0, true, null, 0.0)
@@ -294,12 +292,15 @@ object DebtEngine {
             LocalDate.of(2026, 7, 1)
         }
         
+        val cycleStart = currentDate.withDayOfMonth(25).minusMonths(1)
+        val cycleEnd = currentDate.withDayOfMonth(24)
+        
         if (extra.frequency == "One-off") {
-            return extraDate.year == currentDate.year && extraDate.monthValue == currentDate.monthValue
+            return !extraDate.isBefore(cycleStart) && !extraDate.isAfter(cycleEnd)
         } else {
             // Recurring overpayment
             val endRangeDate = extraDate.plusMonths(extra.numberOfMonths.toLong() - 1)
-            return !currentDate.isBefore(extraDate) && !currentDate.isAfter(endRangeDate)
+            return !extraDate.isAfter(cycleEnd) && !endRangeDate.isBefore(cycleStart)
         }
     }
 
@@ -314,12 +315,7 @@ object DebtEngine {
         val maxMonths = 360 // 30 years safety cap
         
         for (debt in debts) {
-            // Adjust starting balance for boiler and lloyds_loan so they are consistent
-            var balance = if (debt.id == "boiler" || debt.id == "lloyds_loan") {
-                debt.balance + debt.payment
-            } else {
-                debt.balance
-            }
+            var balance = debt.balance
             var monthsCount = 0
             while (balance > 0.0 && monthsCount < maxMonths) {
                 // Calculate interest

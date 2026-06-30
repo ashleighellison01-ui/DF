@@ -72,6 +72,7 @@ fun DebtAppMainScreen(viewModel: DebtViewModel) {
             when (currentTab) {
                 "home" -> HomeScreen(
                     debts = debtsList,
+                    extras = extraPaymentsList,
                     simResult = activeSim,
                     healthScore = healthScore,
                     onResetData = { viewModel.resetToDefaults() }
@@ -169,6 +170,7 @@ fun BottomNavBar(
 @Composable
 fun HomeScreen(
     debts: List<DebtEntity>,
+    extras: List<ExtraPaymentEntity> = emptyList(),
     simResult: SimulationResult,
     healthScore: Int,
     onResetData: () -> Unit
@@ -253,13 +255,20 @@ fun HomeScreen(
 
         // Progress Hero Card (Bento Large)
         item {
-            val totalRemaining = debts.sumOf { it.balance }
+            val currentCycle = calculateCurrentPayCycle(LocalDate.of(2026, 6, 30))
+            val currentCycleExtras = extras.filter { extra ->
+                val extraDate = try {
+                    LocalDate.parse(extra.date)
+                } catch (e: Exception) {
+                    null
+                }
+                extraDate != null && !extraDate.isBefore(currentCycle.startDate) && !extraDate.isAfter(currentCycle.endDate)
+            }
+            val totalExtraAmount = currentCycleExtras.sumOf { it.amount }
+            val totalRemaining = (debts.sumOf { it.balance } - totalExtraAmount).coerceAtLeast(0.0)
             val startingTotal = simResult.startingTotalDebt
-            val lloydsPayment = debts.find { it.id == "lloyds_loan" }?.payment ?: 255.47
-            val boilerPayment = debts.find { it.id == "boiler" }?.payment ?: 123.11
-            val adjustedStartingTotal = (startingTotal - lloydsPayment - boilerPayment).coerceAtLeast(0.0)
-            val repaid = (adjustedStartingTotal - totalRemaining).coerceAtLeast(0.0)
-            val progressFactor = if (adjustedStartingTotal > 0.0) repaid / adjustedStartingTotal else 0.0
+            val repaid = (startingTotal - totalRemaining).coerceAtLeast(0.0)
+            val progressFactor = if (startingTotal > 0.0) repaid / startingTotal else 0.0
             val progressPercent = (progressFactor * 100).toInt()
 
             Card(
@@ -561,14 +570,16 @@ fun HomeScreen(
                             debts.forEach { debt ->
                                 val activeBalance = debt.balance
                                 val isPaidOff = activeBalance <= 0.0
+                                val debtWithAwareness = debt.withPayCycleAwareness()
+                                val isAlreadyPaid = debtWithAwareness.paymentAlreadyMadeThisCycle
                                 val baseTargetAmount = paymentsAllocated[debt.id] ?: debt.payment
-                                val targetAmount = if (debt.id == "lloyds_loan" || debt.id == "boiler") 0.0 else baseTargetAmount
+                                val targetAmount = if (isAlreadyPaid) 0.0 else baseTargetAmount
 
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(16.dp))
-                                        .background(Color.White.copy(alpha = if (isPaidOff) 0.3f else 0.7f))
+                                        .background(Color.White.copy(alpha = if (isPaidOff || isAlreadyPaid) 0.3f else 0.7f))
                                         .padding(12.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
@@ -581,7 +592,7 @@ fun HomeScreen(
                                             modifier = Modifier
                                                 .size(36.dp)
                                                 .clip(RoundedCornerShape(10.dp))
-                                                .background(if (isPaidOff) Color.LightGray else BentoNavyDark),
+                                                .background(if (isPaidOff || isAlreadyPaid) Color.LightGray else BentoNavyDark),
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Text(
@@ -596,10 +607,10 @@ fun HomeScreen(
                                                 text = debt.name,
                                                 fontWeight = FontWeight.Bold,
                                                 fontSize = 13.sp,
-                                                color = if (isPaidOff) Color.Gray else BentoNavyDark
+                                                color = if (isPaidOff || isAlreadyPaid) Color.Gray else BentoNavyDark
                                             )
                                             Text(
-                                                text = if (isPaidOff) "Cleared" else if (debt.id == targetId) "🎯 Priority Target" else "Contractual Payment",
+                                                text = if (isPaidOff) "Cleared" else if (isAlreadyPaid) "No payment needed" else if (debt.id == targetId) "🎯 Priority Target" else "Contractual Payment",
                                                 fontSize = 11.sp,
                                                 color = Color.Gray,
                                                 fontWeight = FontWeight.SemiBold
@@ -614,12 +625,20 @@ fun HomeScreen(
                                             fontSize = 14.sp,
                                             color = BentoNavyDark
                                         )
-                                        val statusLabel = if (isPaidOff) "Paid" else if (targetAmount > debt.payment) "Increase Payment" else "Continue"
+                                        val statusLabel = if (isPaidOff) {
+                                            "Paid"
+                                        } else if (isAlreadyPaid) {
+                                            "Already paid this cycle"
+                                        } else if (targetAmount > debt.payment) {
+                                            "Increase Payment"
+                                        } else {
+                                            "Continue"
+                                        }
                                         Text(
                                             text = statusLabel,
                                             fontSize = 10.sp,
                                             fontWeight = FontWeight.Black,
-                                            color = if (isPaidOff) BentoTealAccent else if (statusLabel == "Increase Payment") BentoPurpleAccent else BentoBlueMedium
+                                            color = if (isPaidOff || isAlreadyPaid) BentoTealAccent else if (statusLabel == "Increase Payment") BentoPurpleAccent else BentoBlueMedium
                                         )
                                     }
                                 }

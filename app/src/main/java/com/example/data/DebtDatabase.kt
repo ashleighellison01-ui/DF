@@ -11,7 +11,7 @@ import kotlinx.coroutines.launch
 
 @Database(
     entities = [DebtEntity::class, ExtraPaymentEntity::class, FinancialMemoryEntity::class],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class DebtDatabase : RoomDatabase() {
@@ -28,6 +28,7 @@ abstract class DebtDatabase : RoomDatabase() {
                     DebtDatabase::class.java,
                     "debt_freedom_os_db"
                 )
+                .fallbackToDestructiveMigration()
                 .addCallback(object : Callback() {
                     override fun onCreate(db: SupportSQLiteDatabase) {
                         super.onCreate(db)
